@@ -102,7 +102,9 @@ public class Main {
     }
     
     private static Server server;
+    public static File removalsLocation;
     public static File databaseLocation;
+    public static String removalEmail;
     
     public static void main(String[] args) {
         if (Arrays.asList(args).contains("--help")) {
@@ -129,7 +131,10 @@ public class Main {
                     out.append(buf[i]);
             }
             JSONObject object = new JSONObject(out.toString());
+            removalEmail = object.getString("legalEmail");
             databaseLocation = new File(object.getString("database_location"));
+            removalsLocation = new File(object.getString("removals_location"));
+            new Thread(() -> Removals.reloadRemovals(removalsLocation)).start();
         } catch (Exception e) {
             System.out.println("Error occurred while loading config!");
             throw new RuntimeException(e);

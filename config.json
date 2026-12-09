@@ -14,6 +14,8 @@
         "com.apple.imovie"
     ],
     "database_location": "db.json",
+    "removals_location": "removals.json",
+    "legalEmail": "example@example.com",
     "port": 12345,
     "repeater_url_prefix": "https://proxyserver.litten.ca/",
     "archive_org_archives": [

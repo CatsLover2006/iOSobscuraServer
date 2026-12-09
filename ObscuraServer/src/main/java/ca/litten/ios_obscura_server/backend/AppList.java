@@ -1,5 +1,6 @@
 package ca.litten.ios_obscura_server.backend;
 
+import ca.litten.ios_obscura_server.Removals;
 import ca.litten.ios_obscura_server.parser.Binary;
 import ca.litten.ios_obscura_server.parser.CPUarch;
 import org.json.JSONArray;
@@ -200,9 +201,9 @@ public class AppList {
         }
     }
     
-    private static ArrayList<App> getApps() {
+    private static List<App> getApps() {
         if (loading && apps.isEmpty()) return loadingApps;
-        return apps;
+        return apps.parallelStream().filter(app -> !Removals.appIsRemoved(app.getBundleID())).collect(Collectors.toList());
     }
     
     public static List<App> listAppsThatSupportVersion(String version) {
@@ -310,7 +311,7 @@ public class AppList {
     }
     
     public static boolean appUrlAlreadyExists(String url) {
-        return !getApps().parallelStream().filter(app -> !app.getAllUrls().parallelStream().filter(string -> string.equals(url))
+        return !apps.parallelStream().filter(app -> !app.getAllUrls().parallelStream().filter(string -> string.equals(url))
                         .collect(Collectors.toList()).isEmpty()).collect(Collectors.toList()).isEmpty();
     }
 }

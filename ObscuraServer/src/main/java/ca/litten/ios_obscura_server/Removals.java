@@ -13,9 +13,11 @@ public class Removals {
     public static class RemovalData {
         public final int httpCode;
         public final String errorText;
-        public RemovalData(int httpCode, String errorText) {
+        public final String shortErr;
+        public RemovalData(int httpCode, String errorText, String shortErr) {
             this.httpCode = httpCode;
             this.errorText = errorText;
+            this.shortErr = shortErr;
         }
     }
 
@@ -55,7 +57,8 @@ public class Removals {
         object.getJSONObject("removalReasons").keys().forEachRemaining(reason -> {
             JSONObject removalData = object.getJSONObject("removalReasons").getJSONObject(reason);
             lookups.put(reason, new RemovalData(removalData.getInt("err"),
-                    removalData.getString("str")));
+                    removalData.getString("str"),
+                    removalData.getString("she")));
         });
         lookupData = lookups;
         appRemovals = removals;

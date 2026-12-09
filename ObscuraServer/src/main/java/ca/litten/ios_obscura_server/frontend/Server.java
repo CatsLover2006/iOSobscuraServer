@@ -23,6 +23,7 @@ import java.util.*;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 public class Server {
@@ -119,10 +120,15 @@ public class Server {
         }
     }
 
+    private static final AtomicBoolean isReloading = new AtomicBoolean(false);
+
+    private static long lastRemovalsReloadTime;
+
     private static final String iOS7mask = "-webkit-mask-image:url(\"/getIconMask7\");-webkit-mask-size:cover;mask-image:url(\"/getIconMask7\");mask-size:cover;";
 
     public Server() throws IOException {
         lastReload = System.currentTimeMillis();
+        lastRemovalsReloadTime = System.currentTimeMillis();
         server = provider.createHttpServer(new InetSocketAddress(port), -1);
         serverExecutor = new ThreadPoolExecutor(Runtime.getRuntime().availableProcessors() * 4,
                 Runtime.getRuntime().availableProcessors() * 1024,
@@ -215,7 +221,7 @@ public class Server {
                             .append(app.getBundleID()).append("'\"><center>")
                             .append(cutStringTo(app.getName(), 15)).append("</center></div></div></a>");
             }
-            out.append("</fieldset><fieldset><a href=\"https://github.com/CatsLover2006/iOSobscuraServer\"><div><div>Check out the Github</div></div></a><a href=\"/stats\"><div><div>Server Stats</div></div></a>");
+            out.append("</fieldset><fieldset><a href=\"https://github.com/CatsLover2006/iOSobscuraServer\"><div><div>Check out the Github</div></div></a><a href=\"/stats\"><div><div>Server Stats</div></div></a><a href=\"/legal\"><div><div>Legal &amp; DMCA</div></div></a>");
             if (!donateURL.isEmpty())
                 out.append("<a href=\"").append(donateURL).append("\"><div><div>Donate to this instance</div></div></a>");
             out.append("</fieldset></panel></body></html>");
@@ -300,7 +306,7 @@ public class Server {
             String[] splitURI = URLDecoder.decode(exchange.getRequestURI().toString(), StandardCharsets.UTF_8.name()).split("/");
             App app = AppList.getAppByBundleID(splitURI[2]);
             outgoingHeaders.set("Cache-Control", "max-age=1800,immutable");
-            if (app == null || app.getArtworkURL().isEmpty()) {
+            if (app == null || app.getArtworkURL().isEmpty() || Removals.appIsRemoved(splitURI[2])) {
                 // Continue
             } else if (app.getArtworkURL().startsWith("data")) {
                 outgoingHeaders.set("Location", "/getAppIcon/" + splitURI[2]);
@@ -392,10 +398,25 @@ public class Server {
             exchange.sendResponseHeaders(308, 0);
             exchange.close();
         });
+        server.createContext("/dmca").setHandler(exchange -> {
+            Headers outgoingHeaders = exchange.getResponseHeaders();
+            outgoingHeaders.set("Cache-Control", "max-age=172800,immutable");
+            outgoingHeaders.set("Location", "/legal");
+            exchange.sendResponseHeaders(308, 0);
+            exchange.close();
+        });
+        server.createContext("/legal").setHandler(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            exchange.getResponseHeaders().set("Cache-Control", "max-age=1800,immutable");
+            byte[] bytes = errorPages.legalPage.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
         server.createContext("/trollapps").setHandler(exchange -> {
             JSONObject root = new JSONObject();
             String now = ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ISO_INSTANT);
-            root.put("name", "iPhoneOS Obscura");
+            root.put("name", "iOS App Index");
             root.put("website", "https://" + serverName);
             root.put("iconURL", "https://" + serverName + "/icon");
             JSONObject empty = new JSONObject();
@@ -482,6 +503,16 @@ public class Server {
                 else iOS_ver = iOS_ver.substring(0, iOS_ver.length() - 1);
             }
             String[] splitURI = URLDecoder.decode(exchange.getRequestURI().toString(), StandardCharsets.UTF_8.name()).split("/");
+            if (Removals.appIsRemoved(splitURI[3])) {
+                Removals.RemovalData removal = Removals.removalDataForApp(splitURI[3]);
+                byte[] bytes;
+                if (removal == null) bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
+                else bytes = errorPages.removalBytes(headerTag, removal);
+                exchange.sendResponseHeaders(removal == null ? 404 : removal.httpCode, bytes.length);
+                if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
+                exchange.close();
+                return;
+            }
             App app = AppList.getAppByBundleID(splitURI[3]);
             if (app == null) {
                 byte[] bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
@@ -538,6 +569,19 @@ public class Server {
                 else iOS_ver = iOS_ver.substring(0, iOS_ver.length() - 1);
             }
             String[] splitURI = URLDecoder.decode(exchange.getRequestURI().toString(), StandardCharsets.UTF_8.name()).split("/");
+            if (!featuredApps.contains(splitURI[2])) {
+                outgoingHeaders.set("X-Robots-Tag", "noindex");
+            }
+            if (Removals.appIsRemoved(splitURI[2])) {
+                Removals.RemovalData removal = Removals.removalDataForApp(splitURI[2]);
+                byte[] bytes;
+                if (removal == null) bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
+                else bytes = errorPages.removalBytes(headerTag, removal);
+                exchange.sendResponseHeaders(removal == null ? 404 : removal.httpCode, bytes.length);
+                if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
+                exchange.close();
+                return;
+            }
             App app = AppList.getAppByBundleID(splitURI[2]);
             if (app == null) {
                 byte[] bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
@@ -650,6 +694,7 @@ public class Server {
             StringBuilder out = new StringBuilder();
             Headers incomingHeaders = exchange.getRequestHeaders();
             Headers outgoingHeaders = exchange.getResponseHeaders();
+            outgoingHeaders.set("X-Robots-Tag", "noindex");
             outgoingHeaders.set("Content-Type", "text/html; charset=utf-8");
             String userAgent = incomingHeaders.get("user-agent").get(0);
             boolean iOS_connection = userAgent.contains("iPhone OS") || userAgent.contains("iPad");
@@ -667,6 +712,16 @@ public class Server {
                 else iOS_ver = iOS_ver.substring(0, iOS_ver.length() - 1);
             }
             String[] splitURI = URLDecoder.decode(exchange.getRequestURI().toString(), StandardCharsets.UTF_8.name()).split("/");
+            if (Removals.appIsRemoved(splitURI[2])) {
+                Removals.RemovalData removal = Removals.removalDataForApp(splitURI[2]);
+                byte[] bytes;
+                if (removal == null) bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
+                else bytes = errorPages.removalBytes(headerTag, removal);
+                exchange.sendResponseHeaders(removal == null ? 404 : removal.httpCode, bytes.length);
+                if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
+                exchange.close();
+                return;
+            }
             App app = AppList.getAppByBundleID(splitURI[2]);
             if (app == null) {
                 byte[] bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
@@ -770,6 +825,16 @@ public class Server {
                 else iOS_ver = iOS_ver.substring(0, iOS_ver.length() - 1);
             }
             String[] splitURI = URLDecoder.decode(exchange.getRequestURI().toString(), StandardCharsets.UTF_8.name()).split("/");
+            if (Removals.appIsRemoved(splitURI[3])) {
+                Removals.RemovalData removal = Removals.removalDataForApp(splitURI[3]);
+                byte[] bytes;
+                if (removal == null) bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
+                else bytes = errorPages.removalBytes(headerTag, removal);
+                exchange.sendResponseHeaders(removal == null ? 404 : removal.httpCode, bytes.length);
+                if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
+                exchange.close();
+                return;
+            }
             App app = AppList.getAppByBundleID(splitURI[3]);
             if (app == null) {
                 byte[] bytes = errorPages.app404.getBytes(StandardCharsets.UTF_8);
@@ -908,6 +973,7 @@ public class Server {
             if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
             exchange.close();
         });
+        /* // No Longer Needed
         server.createContext("/htmlSitemap").setHandler(exchange -> {
             StringBuilder out = new StringBuilder();
             Headers incomingHeaders = exchange.getRequestHeaders();
@@ -953,18 +1019,18 @@ public class Server {
             exchange.sendResponseHeaders(200, bytes.length);
             if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
             exchange.close();
-        });
+        });*/
         server.createContext("/sitemap").setHandler(exchange -> {
             StringBuilder out = new StringBuilder();
             Headers outgoingHeaders = exchange.getResponseHeaders();
             out.append("https://").append(serverName).append("/\n");
-            outgoingHeaders.set("Content-Type", "text/plain");
-            for (App app : AppList.searchApps("")) {
-                out.append("https://").append(serverName).append("/getAppVersions/").append(app.getBundleID()).append("\n");
-                for (String version : app.getSupportedAppVersions("99999999"))
-                    out.append("https://").append(serverName).append("/getAppVersionLinks/").append(app.getBundleID())
-                            .append("/").append(version).append("\n");
+            out.append("https://").append(serverName).append("/stats\n");
+            for (String bundleID : featuredApps) {
+                if (AppList.getAppByBundleID(bundleID) != null) {
+                    out.append("https://").append(serverName).append("/getAppVersions/").append(bundleID).append("\n");
+                }
             }
+            outgoingHeaders.set("Content-Type", "text/plain");
             byte[] bytes = out.toString().getBytes(StandardCharsets.UTF_8);
             outgoingHeaders.set("Cache-Control", "no-cache");
             exchange.sendResponseHeaders(200, bytes.length);
@@ -1016,7 +1082,7 @@ public class Server {
                 query = "";
             }
             out.append(Templates.generateBasicHeader("Search: " + query, headerTag))
-                    .append("<body class=\"pinstripe\"><panel><fieldset><div><div><center><strong>Search iPhoneOS Obscura</strong></center></div></div><div><div>Debug Mode<small style=\"font-size:x-small\"><br>Relevance Cutoff: ")
+                    .append("<body class=\"pinstripe\"><panel><fieldset><div><div><center><strong>Search iOS Apps</strong></center></div></div><div><div>Debug Mode<small style=\"font-size:x-small\"><br>Relevance Cutoff: ")
                     .append(AppList.getSearchRelevanceCutoff(query)).append("</small></div></div><div><div><form action=\"/debug/searchPost\"><input type\"text\" name=\"search\" value=\"").append(query)
                     .append("\" style=\"-webkit-appearance:none;border-bottom:1px solid #999\" placeholder=\"Search\"><button style=\"float:right;background:none\" type=\"submit\"><img class=\"search\" src=\"/searchIcon\"></button></form></div></div><a href=\"javascript:history.back()\"><div><div>Go Back</div></div></a></fieldset>");
             if (recentUrlUpdate)
@@ -1079,7 +1145,7 @@ public class Server {
                 query = "";
             }
             out.append(Templates.generateBasicHeader("Search: " + query, headerTag))
-                    .append("<body class=\"pinstripe\"><panel><fieldset><div><div><center><strong>Search iPhoneOS Obscura</strong></center></div></div><div><div><form action=\"/searchPost\"><input type\"text\" name=\"search\" value=\"").append(query)
+                    .append("<body class=\"pinstripe\"><panel><fieldset><div><div><center><strong>Search iOS Apps</strong></center></div></div><div><div><form action=\"/searchPost\"><input type\"text\" name=\"search\" value=\"").append(query)
                     .append("\" style=\"-webkit-appearance:none;border-bottom:1px solid #999\" placeholder=\"Search\"><button style=\"float:right;background:none\" type=\"submit\"><img class=\"search\" src=\"/searchIcon\"></button></form></div></div><a href=\"javascript:history.back()\"><div><div>Go Back</div></div></a></fieldset>");
             if (recentUrlUpdate)
                 out.append("<fieldset style=\"background-color:#fcc\"><a href=\"http://")
@@ -1190,16 +1256,71 @@ public class Server {
             exchange.close();
         });
         server.createContext("/reload").setHandler(exchange -> {
-            if (!allowReload || (lastReload + 1000 * 60 * 5) > System.currentTimeMillis()) {
-                exchange.sendResponseHeaders(202, 0);
-                exchange.close();
-                return;
+            boolean didReload = true;
+            boolean unknownTime = false;
+            StringBuilder out = new StringBuilder();
+            Headers outgoingHeaders = exchange.getResponseHeaders();
+            outgoingHeaders.set("Content-Type", "text/html; charset=utf-8");
+            outgoingHeaders.set("Cache-Control", "no-cache");
+            if (isReloading.compareAndSet(false, true)) {
+                try {
+                    if (!allowReload || (lastReload + 1000 * 60 * 30) > System.currentTimeMillis()) {
+                        didReload = false;
+                        unknownTime = !allowReload;
+                    } else {
+                        AppList.loadAppDatabaseFile(Main.databaseLocation);
+                        lastReload = System.currentTimeMillis();
+                    }
+                } finally {
+                    isReloading.set(false);
+                }
+            } else {
+                didReload = false;
+                unknownTime = true;
             }
-            AppList.loadAppDatabaseFile(Main.databaseLocation);
-            exchange.getResponseHeaders().set("Cache-Control", "no-cache");
-            exchange.sendResponseHeaders(200, 0);
+            out.append(Templates.generateBasicHeader("Database Reload", headerTag))
+                    .append("<body class=\"pinstripe\"><panel><fieldset><div><div><center><strong>")
+                    .append(didReload ? "Database Reload Successful" : "Reload Too Quick")
+                    .append("</strong></center></div></div>");
+            if (!didReload) {
+                if (unknownTime) out.append("<div><div>Please try again later.</div></div>");
+                else {
+                    out.append("<div><div>Please try again in ")
+                            .append(((lastReload + 1000 * 60 * 30) - System.currentTimeMillis()) / 1000)
+                            .append(" seconds.</div></div>");
+                }
+            }
+            out.append("</fieldset></panel></body></html>");
+            byte[] bytes = out.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(didReload ? 200 : 429, bytes.length);
+            if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
             exchange.close();
-            lastReload = System.currentTimeMillis();
+        });
+        server.createContext("/reloadRemovals").setHandler(exchange -> {boolean didReload = true;
+            StringBuilder out = new StringBuilder();
+            Headers outgoingHeaders = exchange.getResponseHeaders();
+            outgoingHeaders.set("Content-Type", "text/html; charset=utf-8");
+            outgoingHeaders.set("Cache-Control", "no-cache");
+            if ((lastRemovalsReloadTime + 1000 * 60 * 5) > System.currentTimeMillis()) {
+                didReload = false;
+            } else {
+                Removals.reloadRemovals(Main.removalsLocation);
+                lastRemovalsReloadTime = System.currentTimeMillis();
+            }
+            out.append(Templates.generateBasicHeader("Removals Reload", headerTag))
+                    .append("<body class=\"pinstripe\"><panel><fieldset><div><div><center><strong>")
+                    .append(didReload ? "Removals Reload Successful" : "Reload Too Quick")
+                    .append("</strong></center></div></div>");
+            if (!didReload) {
+                out.append("<div><div>Please try again in ")
+                        .append(((lastRemovalsReloadTime + 1000 * 60 * 5) - System.currentTimeMillis()) / 1000)
+                        .append(" seconds.</div></div>");
+            }
+            out.append("</fieldset></panel></body></html>");
+            byte[] bytes = out.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(didReload ? 200 : 429, bytes.length);
+            if (!exchange.getRequestMethod().equalsIgnoreCase("HEAD")) exchange.getResponseBody().write(bytes);
+            exchange.close();
         });
     }
     
