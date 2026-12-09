@@ -1,6 +1,7 @@
 package ca.litten.ios_obscura_server.frontend;
 
 import ca.litten.ios_obscura_server.Main;
+import ca.litten.ios_obscura_server.Removals;
 import ca.litten.ios_obscura_server.backend.App;
 import ca.litten.ios_obscura_server.backend.AppList;
 import ca.litten.ios_obscura_server.parser.CPUarch;
@@ -373,7 +374,7 @@ public class Server {
             String[] splitURI = URLDecoder.decode(exchange.getRequestURI().toString(), StandardCharsets.UTF_8.name()).split("/");
             App app = AppList.getAppByBundleID(splitURI[2]);
             outgoingHeaders.set("Cache-Control", "max-age=1800,immutable");
-            if (app == null || app.getArtworkURL().isEmpty()) {
+            if (app == null || app.getArtworkURL().isEmpty() || Removals.appIsRemoved(splitURI[2])) {
                 outgoingHeaders.set("Location", "/icon");
             } else if (app.getArtworkURL().startsWith("data")) {
                 String[] relevantData = app.getArtworkURL().split(";");
